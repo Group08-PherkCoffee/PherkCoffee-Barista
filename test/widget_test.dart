@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pherkcoffee/main.dart';
+import 'package:pherkcoffee/rewards/presentation/manage_rewards_page.dart';
 import 'package:pherkcoffee/rewards/data/reward_repository.dart';
 import 'package:pherkcoffee/rewards/domain/reward.dart';
 
@@ -90,9 +90,8 @@ const reward = Reward(
   isActive: true,
 );
 
-Widget testApp(RewardRepository repository) => PherkCoffeeApp(
-      repository: repository,
-      cafeId: 1,
+Widget testApp(RewardRepository repository) => MaterialApp(
+      home: ManageRewardsPage(repository: repository, cafeId: 1, cafeName: 'Bloom & Bean'),
     );
 
 class FakeRewardRepository implements RewardRepository {

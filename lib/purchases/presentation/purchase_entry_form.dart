@@ -1,11 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../../app/design.dart';
 import '../data/purchase_repository.dart';
 import 'purchase_controller.dart';
-
-const _coffee = Color(0xFF432A20);
-const _rust = Color(0xFFAE4024);
-const _green = Color(0xFF37745C);
 
 class PurchaseEntryForm extends StatefulWidget {
   const PurchaseEntryForm({
@@ -13,431 +10,416 @@ class PurchaseEntryForm extends StatefulWidget {
     required this.repository,
     required this.cafeId,
     required this.cafeName,
-    this.controller,
-    this.onScanCamera,
-    this.initialMemberCode,
+    this.scanMemberCode,
+    this.onPending,
   });
 
   final PurchaseRepository repository;
   final int cafeId;
   final String cafeName;
-  final PurchaseController? controller;
-  final VoidCallback? onScanCamera;
-  final String? initialMemberCode;
+  final Future<String?> Function()? scanMemberCode;
+  final ValueChanged<bool>? onPending;
 
   @override
   State<PurchaseEntryForm> createState() => _PurchaseEntryFormState();
 }
 
 class _PurchaseEntryFormState extends State<PurchaseEntryForm> {
-  late final PurchaseController controller;
-  final TextEditingController memberInput = TextEditingController();
-  final TextEditingController amountInput = TextEditingController();
-  final TextEditingController receiptInput = TextEditingController();
+  late PurchaseController _controller;
+  final _member = TextEditingController();
+  final _amount = TextEditingController();
+  final _receipt = TextEditingController();
 
   @override
   void initState() {
     super.initState();
-    controller = widget.controller ??
-        PurchaseController(
-          repository: widget.repository,
-          cafeId: widget.cafeId,
-        );
-
-    if (widget.initialMemberCode != null &&
-        widget.initialMemberCode!.isNotEmpty) {
-      memberInput.text = widget.initialMemberCode!;
-      controller.lookupMember(widget.initialMemberCode!);
-    }
+    _controller = PurchaseController(
+      repository: widget.repository,
+      cafeId: widget.cafeId,
+    );
+    _amount.addListener(_onDraftChanged);
+    _receipt.addListener(_onDraftChanged);
   }
 
   @override
   void didUpdateWidget(covariant PurchaseEntryForm oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.initialMemberCode != null &&
-        widget.initialMemberCode != oldWidget.initialMemberCode &&
-        widget.initialMemberCode!.isNotEmpty) {
-      memberInput.text = widget.initialMemberCode!;
-      controller.lookupMember(widget.initialMemberCode!);
+    if (oldWidget.cafeId != widget.cafeId ||
+        oldWidget.repository != widget.repository) {
+      _controller.dispose();
+      _controller = PurchaseController(
+        repository: widget.repository,
+        cafeId: widget.cafeId,
+      );
+      _member.clear();
+      _amount.clear();
+      _receipt.clear();
+    }
+  }
+
+  void _onDraftChanged() {
+    if (mounted && _controller.selectedMember != null) {
+      setState(() {});
     }
   }
 
   @override
   void dispose() {
-    memberInput.dispose();
-    amountInput.dispose();
-    receiptInput.dispose();
-    if (widget.controller == null) {
-      controller.dispose();
-    }
+    _amount.removeListener(_onDraftChanged);
+    _receipt.removeListener(_onDraftChanged);
+    _controller.dispose();
+    _member.dispose();
+    _amount.dispose();
+    _receipt.dispose();
     super.dispose();
   }
 
-  void _onReset() {
-    controller.resetForm();
-    memberInput.clear();
-    amountInput.clear();
-    receiptInput.clear();
+  void _reset() {
+    _member.clear();
+    _amount.clear();
+    _receipt.clear();
+    _controller.resetForm();
+  }
+
+  Future<void> _scan() async {
+    final code = await widget.scanMemberCode?.call();
+    if (!mounted || code == null) return;
+    _member.text = code;
+    await _lookupMember(code);
+  }
+
+  Future<void> _submit() async {
+    FocusScope.of(context).unfocus();
+    await _whilePending(
+      () => _controller.submitPurchase(
+        amountText: _amount.text,
+        receiptReference: _receipt.text,
+      ),
+    );
+  }
+
+  Future<void> _lookupMember(String code) =>
+      _whilePending(() => _controller.lookupMember(code));
+
+  Future<void> _whilePending(Future<void> Function() request) async {
+    if (_controller.isBusy) return;
+    final controller = _controller;
+    widget.onPending?.call(true);
+    try {
+      await request();
+    } finally {
+      if (mounted && identical(controller, _controller)) {
+        widget.onPending?.call(false);
+      }
+    }
   }
 
   @override
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: controller,
-      builder: (context, _) {
-        if (controller.lastPurchase != null) {
-          return _buildSuccessCard(context);
-        }
-        return _buildFormCard(context);
-      },
-    );
-  }
+  Widget build(BuildContext context) => CoffeeInk(
+    child: AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) => Card(
+        color: PherkColors.mocha,
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: _controller.lastPurchase != null
+              ? _success(context)
+              : _controller.selectedMember == null
+              ? _lookup(context)
+              : _purchase(context),
+        ),
+      ),
+    ),
+  );
 
-  Widget _buildFormCard(BuildContext context) {
-    final member = controller.selectedMember;
+  Widget _lookup(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      if (widget.scanMemberCode != null) ...[
+        FilledButton.icon(
+          key: const Key('purchase-camera-button'),
+          onPressed: _controller.isBusy ? null : _scan,
+          icon: const Icon(Icons.qr_code_scanner),
+          label: const Text('Scan membership QR'),
+          style: FilledButton.styleFrom(minimumSize: const Size(48, 64)),
+        ),
+        const SizedBox(height: 20),
+      ],
+      TextField(
+        key: const Key('purchase-member-input'),
+        controller: _member,
+        enabled: !_controller.isBusy,
+        autocorrect: false,
+        enableSuggestions: false,
+        textCapitalization: TextCapitalization.characters,
+        decoration: InputDecoration(
+          labelText: 'Member ID or QR code',
+          errorText:
+              _controller.fieldErrors['member'] ??
+              _controller.fieldErrors['memberId'],
+        ),
+        onSubmitted: _controller.isBusy ? null : _lookupMember,
+      ),
+      _error(context, const {'member', 'memberId'}),
+      const SizedBox(height: 12),
+      OutlinedButton(
+        key: const Key('purchase-lookup-button'),
+        onPressed: _controller.isBusy
+            ? null
+            : () => _lookupMember(_member.text),
+        child: Text(_controller.isLoading ? 'Looking up…' : 'Look up member'),
+      ),
+    ],
+  );
 
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              'Record purchase',
-              style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                    fontWeight: FontWeight.bold,
-                    color: _coffee,
-                  ),
-            ),
-            const SizedBox(height: 6),
-            const Text(
-              'Select a café member, enter the purchase amount, and record points.',
-              style: TextStyle(color: Color(0xFF674E43), fontSize: 13),
-            ),
-            const SizedBox(height: 18),
-            if (controller.errorMessage != null &&
-                controller.fieldErrors.isEmpty)
-              _buildErrorBanner(controller.errorMessage!),
+  Widget _purchase(BuildContext context) {
+    final member = _controller.selectedMember!;
+    final previewCents = PurchaseController.parseAmountCents(_amount.text);
+    final previewReceipt = _receipt.text.trim();
+    final showReview =
+        previewCents != null &&
+        previewCents > 0 &&
+        previewCents <= 100000000 &&
+        previewReceipt.isNotEmpty &&
+        previewReceipt.length <= 80;
+    final canSafeRetry =
+        _controller.errorCode == 'API_TIMEOUT' ||
+        _controller.errorCode == 'API_UNREACHABLE';
 
-            // Step 1: Member lookup or selected member card
-            if (member == null) ...[
-              TextField(
-                key: const Key('purchase-member-input'),
-                controller: memberInput,
-                decoration: InputDecoration(
-                  labelText: 'Member ID or membership QR',
-                  hintText: 'e.g. M1028 or scan QR',
-                  errorText: controller.fieldErrors['member'] ??
-                      controller.fieldErrors['memberId'],
-                  suffixIcon: widget.onScanCamera != null
-                      ? IconButton(
-                          key: const Key('purchase-camera-button'),
-                          icon: const Icon(Icons.qr_code_scanner, color: _rust),
-                          tooltip: 'Scan member QR code',
-                          onPressed: controller.isBusy ? null : widget.onScanCamera,
-                        )
-                      : null,
-                ),
-                onSubmitted: controller.isBusy
-                    ? null
-                    : (value) => controller.lookupMember(value),
-              ),
-              const SizedBox(height: 10),
-              FilledButton.icon(
-                key: const Key('purchase-lookup-button'),
-                icon: controller.isLoading
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white,
-                        ),
-                      )
-                    : const Icon(Icons.search),
-                label: Text(
-                  controller.isLoading ? 'Looking up…' : 'Look up member',
-                ),
-                onPressed: controller.isBusy
-                    ? null
-                    : () => controller.lookupMember(memberInput.text),
-              ),
-            ] else ...[
-              // Member is selected
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFF6EFE6),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: const Color(0xFFE5D5C5)),
-                ),
-                child: Row(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          decoration: BoxDecoration(
+            color: PherkColors.walnut,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
+          child: Row(
+            children: [
+              const Icon(Icons.person_outline),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Container(
-                      width: 44,
-                      height: 44,
-                      decoration: BoxDecoration(
-                        color: _rust,
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: const Icon(Icons.person, color: Colors.white),
+                    Text(
+                      member.name,
+                      style: Theme.of(context).textTheme.titleMedium,
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            member.name,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 16,
-                              color: _coffee,
-                            ),
-                          ),
-                          Text(
-                            'Member ID: ${member.memberId} · Balance: ${member.pointsBalance} pts',
-                            style: const TextStyle(
-                              color: Color(0xFF674E43),
-                              fontSize: 13,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    TextButton(
-                      key: const Key('purchase-change-member-button'),
-                      onPressed: controller.isBusy
-                          ? null
-                          : () {
-                              controller.clearMember();
-                              memberInput.clear();
-                            },
-                      child: const Text('Change'),
+                    Text(
+                      'Member ID: ${member.memberId} · Balance: ${member.pointsBalance} pts',
                     ),
                   ],
                 ),
               ),
-              const SizedBox(height: 18),
-
-              // Step 2: Amount and Receipt inputs
-              TextField(
-                key: const Key('purchase-amount-input'),
-                controller: amountInput,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                decoration: InputDecoration(
-                  labelText: 'Purchase amount',
-                  prefixText: r'$ ',
-                  hintText: '0.00',
-                  errorText: controller.fieldErrors['amount'] ??
-                      controller.fieldErrors['amountCents'],
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                key: const Key('purchase-receipt-input'),
-                controller: receiptInput,
-                decoration: InputDecoration(
-                  labelText: 'Receipt reference',
-                  hintText: 'e.g. BB-1048',
-                  helperText: 'Unique receipt reference for this café',
-                  errorText: controller.fieldErrors['receipt'] ??
-                      controller.fieldErrors['receiptReference'],
-                ),
-              ),
-              const SizedBox(height: 16),
-              FilledButton.icon(
-                key: const Key('purchase-submit-button'),
-                icon: controller.isSubmitting
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white,
-                        ),
-                      )
-                    : const Icon(Icons.check_circle_outline),
-                label: Text(
-                  controller.isSubmitting ? 'Recording purchase…' : 'Award points',
-                ),
-                onPressed: controller.isBusy
-                    ? null
-                    : () => controller.submitPurchase(
-                          amountText: amountInput.text,
-                          receiptReference: receiptInput.text,
-                        ),
+              TextButton(
+                key: const Key('purchase-change-member-button'),
+                onPressed: _controller.isBusy ? null : _reset,
+                child: const Text('Change'),
               ),
             ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSuccessCard(BuildContext context) {
-    final purchase = controller.lastPurchase!;
-    final member = controller.selectedMember;
-
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(26),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text(
-              'MEMBERSHIP / COMPLETE',
-              style: TextStyle(
-                color: _rust,
-                fontWeight: FontWeight.w800,
-                fontSize: 11,
-                letterSpacing: 0.8,
-              ),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              purchase.awardedPoints > 0
-                  ? '${purchase.awardedPoints} points added'
-                  : '0 points earned',
-              style: Theme.of(context).textTheme.displaySmall?.copyWith(
-                    color: _coffee,
-                    fontWeight: FontWeight.bold,
-                  ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              'The member now has ${purchase.pointsBalance} points at ${widget.cafeName}.',
-              style: const TextStyle(color: Color(0xFF674E43), fontSize: 14),
-            ),
-            const SizedBox(height: 18),
-            if (purchase.replayed)
-              Container(
-                margin: const EdgeInsets.only(bottom: 14),
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFE8F1EC),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: const Color(0xFFC6E0D2)),
-                ),
-                child: const Row(
-                  children: [
-                    Icon(Icons.info_outline, color: _green, size: 20),
-                    SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'Duplicate receipt replayed · No extra points were awarded.',
-                        style: TextStyle(
-                          color: _green,
-                          fontWeight: FontWeight.w600,
-                          fontSize: 13,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            Container(
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                color: const Color(0xFFF9F4EC),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: const Color(0xFFE9DEC8)),
-              ),
-              child: Column(
-                children: [
-                  _summaryRow(
-                    'Member',
-                    member != null
-                        ? '${member.name} (${member.memberId})'
-                        : 'Customer',
-                  ),
-                  const Divider(height: 18),
-                  _summaryRow('Receipt reference', purchase.receiptReference),
-                  const Divider(height: 18),
-                  _summaryRow(
-                    'Purchase amount',
-                    r'$' + purchase.amountDollars.toStringAsFixed(2),
-                  ),
-                  const Divider(height: 18),
-                  _summaryRow(
-                    'Points earned',
-                    purchase.awardedPoints > 0
-                        ? '+${purchase.awardedPoints} points'
-                        : '0 points',
-                    highlight: true,
-                    positive: purchase.awardedPoints > 0,
-                  ),
-                  const Divider(height: 18),
-                  _summaryRow(
-                    'Updated ${widget.cafeName} balance',
-                    '${purchase.pointsBalance} points',
-                    highlight: true,
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 22),
-            FilledButton.icon(
-              key: const Key('purchase-reset-button'),
-              icon: const Icon(Icons.add),
-              label: const Text('Record another purchase'),
-              onPressed: _onReset,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _summaryRow(
-    String label,
-    String value, {
-    bool highlight = false,
-    bool positive = false,
-  }) =>
-      Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(
-            label,
-            style: const TextStyle(color: Color(0xFF674E43), fontSize: 14),
           ),
-          Text(
-            value,
-            style: TextStyle(
-              fontWeight: FontWeight.bold,
-              fontSize: 15,
-              color: highlight
-                  ? (positive ? _green : _coffee)
-                  : _coffee,
+        ),
+        const SizedBox(height: 18),
+        Text('Record purchase', style: Theme.of(context).textTheme.titleLarge),
+        const SizedBox(height: 14),
+        TextField(
+          key: const Key('purchase-amount-input'),
+          controller: _amount,
+          enabled: !_controller.isBusy,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          textInputAction: TextInputAction.next,
+          decoration: InputDecoration(
+            labelText: 'Purchase amount (USD)',
+            prefixText: r'$ ',
+            hintText: '0.00',
+            errorText:
+                _controller.fieldErrors['amount'] ??
+                _controller.fieldErrors['amountCents'],
+          ),
+        ),
+        const SizedBox(height: 14),
+        TextField(
+          key: const Key('purchase-receipt-input'),
+          controller: _receipt,
+          enabled: !_controller.isBusy,
+          decoration: InputDecoration(
+            labelText: 'Receipt reference',
+            errorText:
+                _controller.fieldErrors['receipt'] ??
+                _controller.fieldErrors['receiptReference'],
+          ),
+          onSubmitted: (_) => _submit(),
+        ),
+        _error(context, const {
+          'amount',
+          'amountCents',
+          'receipt',
+          'receiptReference',
+        }),
+        if (canSafeRetry) ...[
+          const SizedBox(height: 12),
+          Container(
+            key: const Key('purchase-retry-hint'),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: PherkColors.walnut,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: const Text(
+              'Connection interrupted. Keep the same receipt reference and retry safely.',
             ),
           ),
         ],
-      );
-
-  Widget _buildErrorBanner(String message) => Container(
-        margin: const EdgeInsets.only(bottom: 14),
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: const Color(0xFFFCE8E6),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: const Color(0xFFF5C6CB)),
-        ),
-        child: Row(
-          children: [
-            const Icon(Icons.error_outline, color: _rust, size: 20),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                message,
-                style: const TextStyle(
-                  color: _rust,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 13,
-                ),
-              ),
+        if (showReview) ...[
+          const SizedBox(height: 16),
+          Container(
+            key: const Key('purchase-review-summary'),
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: PherkColors.smokedBrown,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: PherkColors.walnut),
             ),
-          ],
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Review transaction',
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
+                const SizedBox(height: 6),
+                _Summary('Café', widget.cafeName),
+                _Summary('Member', '${member.name} (${member.memberId})'),
+                _Summary('Amount', _formatDollars(previewCents)),
+                _Summary('Receipt', previewReceipt),
+                const SizedBox(height: 4),
+                const Text(
+                  'Points will be calculated by the server when recorded.',
+                  style: TextStyle(fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+        ],
+        const SizedBox(height: 16),
+        FilledButton(
+          key: const Key('purchase-submit-button'),
+          onPressed: _controller.isBusy ? null : _submit,
+          child: Text(
+            _controller.isSubmitting
+                ? 'Recording purchase…'
+                : canSafeRetry
+                ? 'Retry award points'
+                : 'Award points',
+          ),
         ),
-      );
+      ],
+    );
+  }
+
+  static String _formatDollars(int cents) {
+    final remainder = (cents % 100).toString().padLeft(2, '0');
+    return '\$${cents ~/ 100}.$remainder';
+  }
+
+  Widget _success(BuildContext context) {
+    final purchase = _controller.lastPurchase!;
+    final member = _controller.selectedMember!;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Icon(
+            purchase.replayed ? Icons.info_outline : Icons.check_circle_outline,
+            color: purchase.replayed
+                ? PherkColors.coffeeAccent
+                : PherkColors.coffeeSuccess,
+            size: 35,
+          ),
+        ),
+        const SizedBox(height: 12),
+        Text(
+          purchase.replayed
+              ? 'Receipt already recorded'
+              : purchase.awardedPoints > 0
+              ? '${purchase.awardedPoints} points added'
+              : '0 points earned',
+          style: Theme.of(context).textTheme.titleLarge,
+        ),
+        const SizedBox(height: 6),
+        Text(
+          'The member now has ${purchase.pointsBalance} points at ${widget.cafeName}.',
+        ),
+        if (purchase.replayed) ...[
+          const SizedBox(height: 10),
+          const Text(
+            'Duplicate receipt replayed · No extra points were awarded.',
+          ),
+        ],
+        const SizedBox(height: 14),
+        _Summary('Member', '${member.name} (${member.memberId})'),
+        _Summary('Receipt reference', purchase.receiptReference),
+        _Summary('Purchase amount', _formatDollars(purchase.amountCents)),
+        _Summary(
+          purchase.replayed ? 'Original points earned' : 'Points earned',
+          purchase.awardedPoints == 0
+              ? '0 points'
+              : '+${purchase.awardedPoints} points',
+        ),
+        _Summary('Current balance', '${purchase.pointsBalance} points'),
+        const SizedBox(height: 18),
+        FilledButton(
+          key: const Key('purchase-reset-button'),
+          onPressed: _reset,
+          child: const Text('Record another purchase'),
+        ),
+      ],
+    );
+  }
+
+  Widget _error(BuildContext context, Set<String> visibleFields) {
+    final error = _controller.errorMessage;
+    final fields = _controller.fieldErrors.keys;
+    if (error == null ||
+        (fields.isNotEmpty && fields.every(visibleFields.contains))) {
+      return const SizedBox.shrink();
+    }
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Semantics(
+        liveRegion: true,
+        child: Text(
+          error,
+          style: TextStyle(color: Theme.of(context).colorScheme.error),
+        ),
+      ),
+    );
+  }
+}
+
+class _Summary extends StatelessWidget {
+  const _Summary(this.label, this.value);
+  final String label, value;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 5),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(child: Text(label)),
+        const SizedBox(width: 12),
+        Flexible(
+          child: Text(
+            value,
+            textAlign: TextAlign.end,
+            style: const TextStyle(fontWeight: FontWeight.w700),
+          ),
+        ),
+      ],
+    ),
+  );
 }

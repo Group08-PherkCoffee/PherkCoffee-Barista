@@ -11,11 +11,7 @@ void main() {
     pointsBalance: 10,
   );
 
-  Widget buildTestWidget({
-    required PurchaseRepository repository,
-    String? initialMemberCode,
-    VoidCallback? onScanCamera,
-  }) {
+  Widget buildTestWidget({required PurchaseRepository repository}) {
     return MaterialApp(
       home: Scaffold(
         body: SingleChildScrollView(
@@ -23,8 +19,6 @@ void main() {
             repository: repository,
             cafeId: 1,
             cafeName: 'Bloom & Bean',
-            initialMemberCode: initialMemberCode,
-            onScanCamera: onScanCamera,
           ),
         ),
       ),
@@ -32,11 +26,13 @@ void main() {
   }
 
   group('SCRUM-46: PurchaseEntryForm UI & member selection', () {
-    testWidgets('displays lookup form and validates empty input', (tester) async {
+    testWidgets('displays lookup form and validates empty input', (
+      tester,
+    ) async {
       final repository = FakePurchaseRepository(members: {'M1028': testMember});
       await tester.pumpWidget(buildTestWidget(repository: repository));
 
-      expect(find.text('Record purchase'), findsOneWidget);
+      expect(find.text('Member ID or QR code'), findsOneWidget);
       expect(find.byKey(const Key('purchase-member-input')), findsOneWidget);
       expect(find.byKey(const Key('purchase-lookup-button')), findsOneWidget);
 
@@ -61,7 +57,9 @@ void main() {
       expect(find.text('Member not found for this cafe.'), findsOneWidget);
     });
 
-    testWidgets('selects member by ID and displays member details', (tester) async {
+    testWidgets('selects member by ID and displays member details', (
+      tester,
+    ) async {
       final repository = FakePurchaseRepository(members: {'M1028': testMember});
       await tester.pumpWidget(buildTestWidget(repository: repository));
 
@@ -74,10 +72,7 @@ void main() {
 
       // Member details displayed
       expect(find.text('Demo Customer'), findsOneWidget);
-      expect(
-        find.text('Member ID: M1028 · Balance: 10 pts'),
-        findsOneWidget,
-      );
+      expect(find.text('Member ID: M1028 · Balance: 10 pts'), findsOneWidget);
 
       // Amount and receipt fields now visible
       expect(find.byKey(const Key('purchase-amount-input')), findsOneWidget);
@@ -85,7 +80,9 @@ void main() {
       expect(find.byKey(const Key('purchase-submit-button')), findsOneWidget);
     });
 
-    testWidgets('resolves QR payload prefix (PHERK_MEMBER:M1028)', (tester) async {
+    testWidgets('resolves QR payload prefix (PHERK_MEMBER:M1028)', (
+      tester,
+    ) async {
       final repository = FakePurchaseRepository(members: {'M1028': testMember});
       await tester.pumpWidget(buildTestWidget(repository: repository));
 
@@ -145,7 +142,9 @@ void main() {
       expect(find.text('Receipt reference is required.'), findsOneWidget);
     });
 
-    testWidgets('records purchase and displays server-calculated award', (tester) async {
+    testWidgets('records purchase and displays server-calculated award', (
+      tester,
+    ) async {
       final repository = FakePurchaseRepository(members: {'M1028': testMember});
       await tester.pumpWidget(buildTestWidget(repository: repository));
 
@@ -170,7 +169,6 @@ void main() {
       await tester.pumpAndSettle();
 
       // Success view displayed with server-calculated award
-      expect(find.text('MEMBERSHIP / COMPLETE'), findsOneWidget);
       expect(find.text('24 points added'), findsOneWidget);
       expect(
         find.text('The member now has 34 points at Bloom & Bean.'),
@@ -186,7 +184,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('purchase-member-input')), findsOneWidget);
-      expect(find.text('Record purchase'), findsOneWidget);
+      expect(find.text('Member ID or QR code'), findsOneWidget);
     });
 
     testWidgets('displays zero points purchase correctly', (tester) async {
@@ -254,54 +252,54 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(
-        find.text(
-          'Duplicate receipt replayed · No extra points were awarded.',
-        ),
+        find.text('Duplicate receipt replayed · No extra points were awarded.'),
         findsOneWidget,
       );
-      expect(find.text('24 points added'), findsOneWidget);
+      expect(find.text('Receipt already recorded'), findsOneWidget);
     });
 
-    testWidgets('shows conflict error banner when receipt was used with different amount',
-        (tester) async {
-      final repository = FakePurchaseRepository(
-        members: {'M1028': testMember},
-        initialPurchases: [
-          const PurchaseRecord(
-            id: 1,
-            receiptReference: 'BB-1048',
-            amountCents: 2475,
-            awardedPoints: 24,
-            pointsBalance: 34,
-            createdAt: '2026-11-18T08:00:00Z',
-          ),
-        ],
-      );
-      await tester.pumpWidget(buildTestWidget(repository: repository));
+    testWidgets(
+      'shows conflict error banner when receipt was used with different amount',
+      (tester) async {
+        final repository = FakePurchaseRepository(
+          members: {'M1028': testMember},
+          initialPurchases: [
+            const PurchaseRecord(
+              id: 1,
+              receiptReference: 'BB-1048',
+              amountCents: 2475,
+              awardedPoints: 24,
+              pointsBalance: 34,
+              createdAt: '2026-11-18T08:00:00Z',
+            ),
+          ],
+        );
+        await tester.pumpWidget(buildTestWidget(repository: repository));
 
-      await tester.enterText(
-        find.byKey(const Key('purchase-member-input')),
-        'M1028',
-      );
-      await tester.tap(find.byKey(const Key('purchase-lookup-button')));
-      await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const Key('purchase-member-input')),
+          'M1028',
+        );
+        await tester.tap(find.byKey(const Key('purchase-lookup-button')));
+        await tester.pumpAndSettle();
 
-      // Different amount with same receipt
-      await tester.enterText(
-        find.byKey(const Key('purchase-amount-input')),
-        '50.00',
-      );
-      await tester.enterText(
-        find.byKey(const Key('purchase-receipt-input')),
-        'BB-1048',
-      );
-      await tester.tap(find.byKey(const Key('purchase-submit-button')));
-      await tester.pumpAndSettle();
+        // Different amount with same receipt
+        await tester.enterText(
+          find.byKey(const Key('purchase-amount-input')),
+          '50.00',
+        );
+        await tester.enterText(
+          find.byKey(const Key('purchase-receipt-input')),
+          'BB-1048',
+        );
+        await tester.tap(find.byKey(const Key('purchase-submit-button')));
+        await tester.pumpAndSettle();
 
-      expect(
-        find.text('That receipt was already used for a different purchase.'),
-        findsOneWidget,
-      );
-    });
+        expect(
+          find.text('That receipt was already used for a different purchase.'),
+          findsOneWidget,
+        );
+      },
+    );
   });
 }

@@ -1,7 +1,4 @@
-import 'dart:convert';
-
-import 'package:http/http.dart' as http;
-
+import '../../core/api_client.dart';
 import '../domain/purchase.dart';
 
 abstract interface class PurchaseRepository {
@@ -19,11 +16,13 @@ class PurchaseApiException implements Exception {
   const PurchaseApiException(
     this.message, {
     this.code,
+    this.status = 0,
     this.fields = const {},
   });
 
   final String message;
   final String? code;
+  final int status;
   final Map<String, String> fields;
 
   @override
@@ -31,40 +30,29 @@ class PurchaseApiException implements Exception {
 }
 
 class HttpPurchaseRepository implements PurchaseRepository {
-  HttpPurchaseRepository({
-    required this.baseUri,
-    required this.sessionToken,
-    http.Client? client,
-  }) : _client = client ?? http.Client();
+  HttpPurchaseRepository({required this.api});
 
-  final Uri baseUri;
-  final String sessionToken;
-  final http.Client _client;
-
-  Map<String, String> get _headers => {
-        'content-type': 'application/json',
-        if (sessionToken.isNotEmpty) 'authorization': 'Bearer $sessionToken',
-      };
-
-  Uri _uri(List<String> segments) => baseUri.replace(
-        path: [
-          ...baseUri.pathSegments.where((s) => s.isNotEmpty),
-          'api',
-          'v1',
-          ...segments,
-        ].join('/'),
-      );
+  final ApiClient api;
 
   @override
   Future<MemberLookupResult> lookupMember(int cafeId, String query) async {
-    final response = await _client.post(
-      _uri(['cafes', '$cafeId', 'members', 'lookup']),
-      headers: _headers,
-      body: jsonEncode({'memberId': query.trim()}),
-    );
-    final body = _decode(response);
-    final memberData = body['member'] as Map<String, dynamic>;
-    return MemberLookupResult.fromJson(memberData);
+    try {
+      final code = query.trim();
+      final key = code.startsWith('PHERK_MEMBER:') ? 'qrPayload' : 'memberId';
+      final response = await api.post('/api/v1/cafes/$cafeId/members/lookup', {
+        key: code,
+      });
+      return MemberLookupResult.fromJson(
+        response['member'] as Map<String, dynamic>,
+      );
+    } on ApiError catch (error) {
+      throw PurchaseApiException(
+        error.message,
+        code: error.code,
+        status: error.status,
+        fields: error.fields,
+      );
+    }
   }
 
   @override
@@ -74,44 +62,24 @@ class HttpPurchaseRepository implements PurchaseRepository {
     required int amountCents,
     required String receiptReference,
   }) async {
-    final response = await _client.post(
-      _uri(['cafes', '$cafeId', 'purchases']),
-      headers: _headers,
-      body: jsonEncode({
+    try {
+      final response = await api.post('/api/v1/cafes/$cafeId/purchases', {
         'memberId': memberId.trim(),
         'amountCents': amountCents,
         'receiptReference': receiptReference.trim(),
-      }),
-    );
-    final body = _decode(response);
-    final purchaseData = body['purchase'] as Map<String, dynamic>;
-    final isReplayed = body['replayed'] == true;
-    return PurchaseRecord.fromJson(purchaseData, replayed: isReplayed);
-  }
-
-  Map<String, dynamic> _decode(http.Response response) {
-    Map<String, dynamic> body = const {};
-    try {
-      if (response.body.isNotEmpty) {
-        body = jsonDecode(response.body) as Map<String, dynamic>;
-      }
-    } catch (_) {}
-
-    if (response.statusCode >= 200 && response.statusCode < 300) {
-      return body;
+      });
+      return PurchaseRecord.fromJson(
+        response['purchase'] as Map<String, dynamic>,
+        replayed: response['replayed'] == true,
+      );
+    } on ApiError catch (error) {
+      throw PurchaseApiException(
+        error.message,
+        code: error.code,
+        status: error.status,
+        fields: error.fields,
+      );
     }
-
-    final error = body['error'] as Map<String, dynamic>? ?? const {};
-    final fields = (error['fields'] as Map<String, dynamic>?)?.map(
-          (k, v) => MapEntry(k, v.toString()),
-        ) ??
-        const <String, String>{};
-
-    throw PurchaseApiException(
-      error['message'] as String? ?? 'Request failed (${response.statusCode}).',
-      code: error['code'] as String?,
-      fields: fields,
-    );
   }
 }
 
@@ -133,12 +101,24 @@ class FakePurchaseRepository implements PurchaseRepository {
     String memberId,
     int amountCents,
     String receiptReference,
-  )? onRecord;
+  )?
+  onRecord;
 
   @override
   Future<MemberLookupResult> lookupMember(int cafeId, String query) async {
     if (onLookup != null) return onLookup!(cafeId, query);
-    final normalized = query.replaceFirst('PHERK_MEMBER:', '').trim().toUpperCase();
+    final trimmed = query.trim();
+    if (trimmed.toUpperCase().startsWith('PHERK_REWARD:')) {
+      throw const PurchaseApiException(
+        'Scan a membership QR, not a reward QR.',
+        code: 'WRONG_QR_TYPE',
+        status: 400,
+      );
+    }
+    final normalized = trimmed
+        .replaceFirst('PHERK_MEMBER:', '')
+        .trim()
+        .toUpperCase();
     final member = members[normalized];
     if (member == null) {
       throw const PurchaseApiException(
